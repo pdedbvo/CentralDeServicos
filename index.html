@@ -351,7 +351,44 @@ const FIELD_TYPES = [
   { value:"text", label:"Texto curto" }, { value:"textarea", label:"Texto longo" },
   { value:"number", label:"Número" }, { value:"date", label:"Data" }, { value:"select", label:"Lista de opções" },
   { value:"anexo", label:"Anexo (arquivo)" },
+  { value:"cnpj", label:"CNPJ (consulta automática)" }, { value:"moeda", label:"Valor em R$" },
 ];
+/* ---- CNPJ: valida os dígitos e consulta a BrasilAPI (dados públicos da Receita) ---- */
+function cnpjDigitos(v){ return String(v||"").replace(/\D/g, ""); }
+function cnpjFormatar(v){ const d = cnpjDigitos(v).slice(0,14);
+  return d.replace(/^(\d{2})(\d)/,"$1.$2").replace(/^(\d{2})\.(\d{3})(\d)/,"$1.$2.$3").replace(/\.(\d{3})(\d)/,".$1/$2").replace(/(\d{4})(\d)/,"$1-$2"); }
+function cnpjValido(v){
+  const d = cnpjDigitos(v); if(d.length !== 14 || /^(\d)\1+$/.test(d)) return false;
+  const calc = (n) => { let soma = 0, peso = n - 7; for(let i = 0; i < n; i++){ soma += +d[i] * peso--; if(peso < 2) peso = 9; } const r = soma % 11; return r < 2 ? 0 : 11 - r; };
+  return calc(12) === +d[12] && calc(13) === +d[13];
+}
+const cnpjCache = {};
+async function cnpjConsultar(v){
+  const d = cnpjDigitos(v); if(cnpjCache[d]) return cnpjCache[d];
+  const r = await fetch("https://brasilapi.com.br/api/cnpj/v1/" + d);
+  if(!r.ok) throw new Error(r.status === 404 ? "CNPJ não encontrado na Receita." : "Consulta indisponível agora (" + r.status + ").");
+  return (cnpjCache[d] = await r.json());
+}
+async function cnpjAoSair(el, fieldId){
+  const hint = document.getElementById("cnpjInfo_" + fieldId);
+  const d = cnpjDigitos(el.value); if(!hint) return;
+  delete state.novo.formData[fieldId + "__receita"];
+  if(!d){ hint.innerHTML = ""; return; }
+  el.value = state.novo.formData[fieldId] = cnpjFormatar(d);
+  if(!cnpjValido(d)){ hint.innerHTML = '<span class="text-destructive">CNPJ inválido. Confira os números.</span>'; return; }
+  hint.textContent = "Consultando a Receita…";
+  try{
+    const j = await cnpjConsultar(d);
+    const ativa = String(j.descricao_situacao_cadastral || "").toUpperCase() === "ATIVA";
+    state.novo.formData[fieldId + "__receita"] = { razao: j.razao_social || "", fantasia: j.nome_fantasia || "", situacao: j.descricao_situacao_cadastral || "" };
+    hint.innerHTML = '<span class="font-semibold text-foreground">' + esc(j.razao_social || "") + '</span>' + (j.nome_fantasia ? " (" + esc(j.nome_fantasia) + ")" : "") +
+      ' · <span class="' + (ativa ? "" : "text-destructive font-semibold") + '">Situação: ' + esc(j.descricao_situacao_cadastral || "—") + '</span>' +
+      '<br>' + esc([j.logradouro, j.numero, j.bairro, j.municipio, j.uf].filter(Boolean).join(", "));
+  }catch(e){ hint.innerHTML = '<span class="text-destructive">' + esc(e.message) + '</span> O CNPJ foi aceito mesmo assim.'; }
+}
+function moedaFormatar(v){ const n = moedaNumero(v); return isNaN(n) ? "" : n.toLocaleString("pt-BR", { style:"currency", currency:"BRL" }); }
+function moedaNumero(v){ if(typeof v === "number") return v; const t = String(v||"").replace(/[^\d,.-]/g, ""); if(!t) return NaN;
+  return parseFloat(t.includes(",") ? t.replace(/\./g, "").replace(",", ".") : t); }
 // Anexos vão para o SharePoint (via Google Apps Script) — o banco guarda só o
 // link. Por isso não há limite prático de tamanho nem restrição de formato.
 const ANEXO_ACCEPT = "";
@@ -449,6 +486,7 @@ function valorResposta(f, v, max){
   let txt;
   if(f.type === "anexo") txt = (v && v.name) ? v.name : (v && v.url ? "arquivo anexado" : "");
   else if(f.type === "date") txt = formatDate(String(v));
+  else if(f.type === "moeda") txt = moedaFormatar(v) || String(v);
   else txt = String(v);
   txt = txt.replace(/\s+/g, " ").trim();
   return max && txt.length > max ? txt.slice(0, max - 1) + "…" : txt;
@@ -1537,6 +1575,9 @@ function viewNova(){
       else if(f.type === "textarea") input = '<textarea class="inp" rows="3" maxlength="1000" oninput="state.novo.formData[\''+f.id+'\']=this.value">'+val+'</textarea>';
       else if(f.type === "select") input = '<select class="inp" onchange="state.novo.formData[\''+f.id+'\']=this.value"><option value="">Selecione</option>'+
         (f.options||[]).map((o) => '<option'+(n.formData[f.id]===o?" selected":"")+'>'+esc(o)+'</option>').join("")+'</select>';
+      else if(f.type === "cnpj") input = '<input class="inp" inputmode="numeric" maxlength="18" placeholder="00.000.000/0000-00" value="'+val+'" oninput="state.novo.formData[\''+f.id+'\']=this.value" onblur="cnpjAoSair(this,\''+f.id+'\')" />'+
+        '<p id="cnpjInfo_'+f.id+'" class="mt-1 text-xs text-muted-foreground">Razão social, endereço e situação são buscados na Receita automaticamente.</p>';
+      else if(f.type === "moeda") input = '<input class="inp" inputmode="decimal" placeholder="R$ 0,00" value="'+val+'" oninput="state.novo.formData[\''+f.id+'\']=this.value" onblur="if(this.value.trim()){const t=moedaFormatar(this.value);if(t){this.value=t;state.novo.formData[\''+f.id+'\']=t;}}" />';
       else input = '<input class="inp" type="'+(f.type==="number"?"number":f.type==="date"?"date":"text")+'" value="'+val+'" maxlength="255" oninput="state.novo.formData[\''+f.id+'\']=this.value" />';
       return '<div><label class="lbl">'+esc(f.label)+req+'</label>'+input+'</div>';
     }).join("")+'</div>' : "";
@@ -1624,6 +1665,10 @@ async function criarSolicitacao(e){
   const fields = parseFields(type && type.fields);
   const missingText = fields.find((f) => f.type !== "anexo" && f.required && !(n.formData[f.id]||"").trim());
   if(missingText) return err('Preencha o campo "'+missingText.label+'".'), false;
+  const cnpjRuim = fields.find((f) => f.type === "cnpj" && (n.formData[f.id]||"").trim() && !cnpjValido(n.formData[f.id]));
+  if(cnpjRuim) return err('O campo "'+cnpjRuim.label+'" tem um CNPJ inválido.'), false;
+  const moedaRuim = fields.find((f) => f.type === "moeda" && (n.formData[f.id]||"").trim() && isNaN(moedaNumero(n.formData[f.id])));
+  if(moedaRuim) return err('O campo "'+moedaRuim.label+'" precisa ser um valor em reais.'), false;
   const missingAnexo = fields.find((f) => f.type === "anexo" && f.required && !n.files[f.id]);
   if(missingAnexo) return err('Envie o anexo obrigatório: "'+missingAnexo.label+'".'), false;
   const anexoFields = fields.filter((f) => f.type === "anexo");
