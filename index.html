@@ -443,6 +443,10 @@ async function enviarAnexo(file, subpasta){
 
 const LOGO_SVG = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="60 -729 4580 758"><g transform="scale(1,-1)"><path transform="translate(0,0)" d="M322 127H215V573H322C416 573 493 521 493 390V310C493 179 416 127 322 127ZM80 0H322C508 0 628 119 628 310V390C628 581 508 700 322 700H80Z" fill="#111111"/><path transform="translate(668,0)" d="M80 0H395C532 0 611 72 611 208C611 292 570 338 530 363C562 391 585 439 585 499C585 615 509 700 395 700H80ZM213 127V289H378C438 289 471 260 471 208C471 154 438 127 378 127ZM213 414V573H361C425 573 445 535 445 499C445 449 425 414 361 414Z" fill="#111111"/><path transform="translate(1314,0)" d="M191 0H449L630 700H489L320 25L151 700H10Z" fill="#111111"/><path transform="translate(1954,0)" d="M336 -9C512 -9 632 99 632 290V410C632 601 512 709 336 709C160 709 40 601 40 410V290C40 99 160 -9 336 -9ZM175 290V410C175 524 236 579 336 579C436 579 497 524 497 410V290C497 176 436 116 336 116C236 116 175 176 175 290Z" fill="#111111"/><path transform="translate(2626,0)" d="M541 0H609V700H541V392H174V700H106V0H174V327H541Z" fill="#111111"/><path transform="translate(3341,0)" d="M346 -9C510 -9 598 83 598 244V700H530V246C530 128 474 55 346 55C220 55 164 128 164 246V700H96V244C96 83 185 -9 346 -9Z" fill="#111111"/><path transform="translate(4035,0)" d="M106 0H379C518 0 585 78 585 200C585 293 537 347 474 367C518 389 559 435 559 516C559 625 483 700 372 700H106ZM173 63V332H366C462 332 517 285 517 200C517 116 467 63 370 63ZM173 393V637H354C440 637 491 591 491 516C491 430 432 393 354 393Z" fill="#111111"/></g></svg>';
 const LOGO_SVG_WHITE = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="60 -729 4580 758"><g transform="scale(1,-1)"><path transform="translate(0,0)" d="M322 127H215V573H322C416 573 493 521 493 390V310C493 179 416 127 322 127ZM80 0H322C508 0 628 119 628 310V390C628 581 508 700 322 700H80Z" fill="#FFFFFF"/><path transform="translate(668,0)" d="M80 0H395C532 0 611 72 611 208C611 292 570 338 530 363C562 391 585 439 585 499C585 615 509 700 395 700H80ZM213 127V289H378C438 289 471 260 471 208C471 154 438 127 378 127ZM213 414V573H361C425 573 445 535 445 499C445 449 425 414 361 414Z" fill="#FFFFFF"/><path transform="translate(1314,0)" d="M191 0H449L630 700H489L320 25L151 700H10Z" fill="#FFFFFF"/><path transform="translate(1954,0)" d="M336 -9C512 -9 632 99 632 290V410C632 601 512 709 336 709C160 709 40 601 40 410V290C40 99 160 -9 336 -9ZM175 290V410C175 524 236 579 336 579C436 579 497 524 497 410V290C497 176 436 116 336 116C236 116 175 176 175 290Z" fill="#FFFFFF"/><path transform="translate(2626,0)" d="M541 0H609V700H541V392H174V700H106V0H174V327H541Z" fill="#FFFFFF"/><path transform="translate(3341,0)" d="M346 -9C510 -9 598 83 598 244V700H530V246C530 128 474 55 346 55C220 55 164 128 164 246V700H96V244C96 83 185 -9 346 -9Z" fill="#FFFFFF"/><path transform="translate(4035,0)" d="M106 0H379C518 0 585 78 585 200C585 293 537 347 474 367C518 389 559 435 559 516C559 625 483 700 372 700H106ZM173 63V332H366C462 332 517 285 517 200C517 116 467 63 370 63ZM173 393V637H354C440 637 491 591 491 516C491 430 432 393 354 393Z" fill="#FFFFFF"/></g></svg>';
+// Links longos (ex.: SharePoint nos comentários do robô) viram "abrir arquivo" clicável, sem esticar a página.
+function linkificar(txt){
+  return esc(txt).replace(/https?:\/\/[^\s<]+/g, (u) => '<a class="text-primary underline" href="'+u+'" target="_blank" rel="noopener">abrir arquivo</a>');
+}
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;" }[c]));
 const pad4 = (n) => String(n).padStart(4, "0");
 const todayISO = () => new Date().toISOString().slice(0, 10);
@@ -2146,7 +2150,7 @@ function viewDetalhe(id){
 
   const dyn = fields.length ? '<dl class="mt-4 grid gap-4 sm:grid-cols-2">'+
     fields.map((f) => '<div><dt class="text-xs tracking-wide text-muted-foreground uppercase">'+esc(f.label)+'</dt>'+
-      '<dd class="mt-1 text-sm">'+(
+      '<dd class="mt-1 text-sm [overflow-wrap:anywhere]">'+(
         f.type === "anexo"
           ? (answers[f.id] && answers[f.id].url
               ? '<a class="inline-flex items-center gap-1 text-primary underline" href="'+esc(answers[f.id].url)+'" target="_blank" rel="noopener">'+I.paperclip+' '+esc(answers[f.id].name||"Abrir anexo")+'</a>'+
@@ -2162,7 +2166,7 @@ function viewDetalhe(id){
 
   const comments = d.comments.length ? d.comments.map((c) => '<div class="rounded-lg bg-surface p-3">'+
     '<p class="text-xs font-medium">'+esc(nameById(c.author_id))+'<span class="ml-2 font-normal text-muted-foreground">'+new Date(c.created_at).toLocaleString("pt-BR")+'</span></p>'+
-    '<p class="mt-1 text-sm whitespace-pre-wrap">'+esc(c.body)+'</p></div>').join("")
+    '<p class="mt-1 text-sm whitespace-pre-wrap [overflow-wrap:anywhere]">'+linkificar(c.body)+'</p></div>').join("")
     : '<p class="text-sm text-muted-foreground">Nenhum registro ainda.</p>';
 
   return '<div class="mx-auto max-w-5xl">'+
@@ -2173,7 +2177,7 @@ function viewDetalhe(id){
       '<span class="rounded-full px-3 py-1 text-xs font-medium '+PRIORITY_CLASS[prioridadeDe(r)]+'">'+PRIORITY_LABEL[prioridadeDe(r)]+'</span>'+
     '</div>'+
     '<h1 class="mt-3 text-3xl font-bold">'+esc(r.title)+'</h1>'+
-    '<div class="mt-8 grid gap-6 lg:grid-cols-[1fr_320px]"><div class="space-y-6">'+
+    '<div class="mt-8 grid gap-6 lg:grid-cols-[minmax(0,1fr)_320px]"><div class="min-w-0 space-y-6">'+
       (dyn ? '<section class="rounded-xl border border-border bg-card p-6 shadow-card">'+
         '<h2 class="text-sm font-semibold">Detalhes da atividade</h2>'+dyn+
       '</section>' : "")+
