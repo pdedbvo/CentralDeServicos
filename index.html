@@ -2370,8 +2370,8 @@ async function criarTipo(e){
     name: t.name.trim(), description: t.description.trim(), department_id: t.departmentId,
     default_sla_days: t.sla, owner_id: t.ownerId || null, tag: t.tag.trim() || null,
     needs_fiscal_registration: t.needsFiscal, fiscal_assignee_id: t.needsFiscal ? t.fiscalAssigneeId : null,
-    fields: t.fields.map((f) => ({ id:f.id, label:f.label.trim(), type:f.type, required:f.required, options:f.options||[], destaque: f.type !== "anexo" && f.destaque === true, naoEmail: f.naoEmail === true,
-      ...(f.minuta_chave ? { minuta_chave: f.minuta_chave, minuta_tipo: f.minuta_tipo || "text" } : {}) })),
+    fields: mjGarantirTopo(t.name, t.fields.map((f) => ({ id:f.id, label:f.label.trim(), type:f.type, required:f.required, options:f.options||[], destaque: f.type !== "anexo" && f.destaque === true, naoEmail: f.naoEmail === true,
+      ...(f.minuta_chave ? { minuta_chave: f.minuta_chave, minuta_tipo: f.minuta_tipo || "text" } : {}) }))),
   };
   const { error } = t.editingId
     ? await sb.from("request_types").update(payload).eq("id", t.editingId)
@@ -2402,6 +2402,27 @@ const MINUTAS_CONFIG = {
   appId: "1:560205071439:web:0cbf99cb261f238f98563a",
 };
 const MJ_PREFIXO = "Minuta - ";
+// Todo tipo de solicitação com "Minuta" no nome começa SEMPRE por estes dois campos: com eles o Jurídico
+// confere o contrato no sistema e nomeia o arquivo (BE09-OBR09_139-LOCACAO_DE_EQUIPAMENTO-VECTOR).
+const MJ_CAMPOS_TOPO = [
+  { id:"mj_numero_contrato", label:"Número do contrato", type:"text", required:true, options:[], destaque:true, naoEmail:false },
+  { id:"mj_centro_custo", label:"Centro de custo (sigla, ex.: OBR09)", type:"text", required:true, options:[], destaque:true, naoEmail:false },
+];
+function mjEhTipoMinuta(nome){ return /minuta/i.test(nome || ""); }
+function mjGarantirTopo(nome, campos){
+  campos = parseFields(campos);
+  if(!mjEhTipoMinuta(nome)) return campos;
+  const ids = MJ_CAMPOS_TOPO.map((f) => f.id);
+  // tira os dois (se já existirem em outra posição) e recoloca no topo, mantendo o que o master configurou neles
+  const atuais = Object.fromEntries(campos.filter((f) => ids.includes(f.id)).map((f) => [f.id, f]));
+  return MJ_CAMPOS_TOPO.map((f) => Object.assign({}, f, atuais[f.id] ? { label: atuais[f.id].label || f.label } : {}, { required:true }))
+    .concat(campos.filter((f) => !ids.includes(f.id)));
+}
+function mjTopoOk(nome, campos){
+  if(!mjEhTipoMinuta(nome)) return true;
+  const fs = parseFields(campos);
+  return MJ_CAMPOS_TOPO.every((f, i) => fs[i] && fs[i].id === f.id && fs[i].required);
+}
 let mjApp = null;
 const mj = { user:null, busy:false, msg:"", erro:false, modelos:null, empresas:null, plano:null,
   departmentId:"", ownerId:"", sla:null, tag:"" };
@@ -2435,10 +2456,10 @@ function mjIdCampo(key){
 }
 function mjMontarCampos(m){
   const empresas = (mj.empresas || []).map((c) => c.legalName).filter(Boolean).sort((a,b) => a.localeCompare(b, "pt-BR"));
-  const campos = [
+  const campos = MJ_CAMPOS_TOPO.map((f) => Object.assign({}, f)).concat([
     { id:"mj_empresa", label:"Empresa contratante", type:"select", required:true, options:empresas, destaque:true, naoEmail:false },
     { id:"mj_cnpj", label:"CNPJ do fornecedor (contratada)", type:"cnpj", required:true, options:[], destaque:true, naoEmail:false },
-  ];
+  ]);
   mjCamposDoModelo(m).forEach((f) => {
     const opcoes = f.opcoes ? (f.padrao ? [f.padrao].concat(f.opcoes.filter((o) => o !== f.padrao)) : f.opcoes) : [];
     campos.push({ id: mjIdCampo(f.key), label: (f.tipo === "citydate" ? "Data do documento (a cidade entra sozinha)" : f.label).slice(0,120), minuta_chave: f.key, minuta_tipo: f.tipo,
@@ -2478,6 +2499,8 @@ function mjPlanejar(){
     const acao = !atual ? "criar" : (atual.name !== nome || assinatura(atual.fields) !== assinatura(campos) || !atual.is_active) ? "atualizar" : "igual";
     plano.push({ acao, modelo: m, nome, campos, tipo: atual || null });
   });
+  state.types.filter((t) => t.is_active && !t.minuta_modelo_id && !mjTopoOk(t.name, t.fields))
+    .forEach((t) => plano.push({ acao:"ajustar", nome: t.name, campos: mjGarantirTopo(t.name, t.fields), tipo: t }));
   const ids = new Set((mj.modelos || []).map((m) => m.id));
   state.types.filter((t) => t.minuta_modelo_id && t.is_active && !ids.has(t.minuta_modelo_id))
     .forEach((t) => plano.push({ acao:"desativar", nome: t.name, campos: parseFields(t.fields), tipo: t }));
@@ -2494,6 +2517,9 @@ async function mjAplicar(){
       const agora = new Date().toISOString();
       if(p.acao === "desativar"){
         await sb.from("request_types").update({ is_active:false }).eq("id", p.tipo.id);
+      } else if(p.acao === "ajustar"){
+        const r = await sb.from("request_types").update({ fields: p.campos }).eq("id", p.tipo.id);
+        if(r && r.error) throw r.error;
       } else {
         const base = { name: p.nome, fields: p.campos, minuta_modelo_id: p.modelo.id, minuta_sincronizado_em: agora,
           description: "Gerado automaticamente do modelo \"" + (p.modelo.name || "") + "\" do site de Minutas. Para mudar os campos, altere o modelo lá e sincronize de novo em Tipos de solicitação." };
@@ -2507,6 +2533,17 @@ async function mjAplicar(){
     }
     await refreshTypes(); mjPlanejar(); mj.msg = ""; ok(feitos + " tipo(s) de minuta sincronizado(s) com o site de Minutas.");
   }catch(e){ console.error(e); mj.erro = true; mj.msg = "Parou após " + feitos + " tipo(s): " + (e.message || e); await refreshTypes(); mjPlanejar(); }
+  mj.busy = false; render();
+}
+// Coloca nº do contrato e centro de custo no topo de todo tipo "Minuta" (não precisa do login do site de Minutas)
+async function mjAjustarTopo(){
+  const alvo = state.types.filter((t) => t.is_active && !mjTopoOk(t.name, t.fields));
+  if(!alvo.length) return;
+  mj.busy = true; render();
+  try{
+    for(const t of alvo){ const r = await sb.from("request_types").update({ fields: mjGarantirTopo(t.name, t.fields) }).eq("id", t.id); if(r && r.error) throw r.error; }
+    await refreshTypes(); if(mj.modelos) mjPlanejar(); ok(alvo.length + " tipo(s) de minuta agora começam por Número do contrato e Centro de custo.");
+  }catch(e){ console.error(e); err("Não foi possível ajustar: " + (e.message || e)); }
   mj.busy = false; render();
 }
 async function mjEntrar(){
@@ -2524,16 +2561,18 @@ function viewMinutasSync(){
   const cab = '<div class="flex items-center justify-between gap-2"><h2 class="text-sm font-semibold">Tipos de minuta · modelos do site de Minutas</h2>'+
     (mj.user ? '<button type="button" class="btn btn-ghost btn-sm" onclick="mjSair()">Sair ('+esc(mj.user.email)+')</button>' : "")+'</div>'+
     '<p class="mt-1 text-xs text-muted-foreground">Cria um tipo de solicitação para cada modelo de documento, com os mesmos campos {{chave}} do modelo, a empresa contratante, o CNPJ do fornecedor e o orçamento aprovado. O site de Minutas e o robô Minutador leem esses tickets campo a campo, sem adivinhar.</p>';
+  const semTopo = state.types.filter((t) => t.is_active && !mjTopoOk(t.name, t.fields));
+  const avisoTopo = semTopo.length ? '<div class="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-lg bg-surface p-3"><p class="text-xs">'+semTopo.length+' tipo(s) de minuta ainda não começam por <b>Número do contrato</b> e <b>Centro de custo</b>: '+semTopo.map((t) => esc(t.name)).join(", ")+'.</p><button type="button" class="btn btn-primary btn-sm" onclick="mjAjustarTopo()"'+(mj.busy?" disabled":"")+'>Ajustar agora</button></div>' : "";
   if(!mj.user){
-    return '<div class="mt-6 rounded-xl border border-border bg-card p-6 shadow-card">'+cab+
+    return '<div class="mt-6 rounded-xl border border-border bg-card p-6 shadow-card">'+cab+avisoTopo+
       '<div class="mt-4 grid gap-3 sm:grid-cols-[1fr_1fr_auto] sm:items-end">'+
         '<div><label class="lbl">E-mail do site de Minutas</label><input id="mj_email" class="inp" type="email" autocomplete="off" /></div>'+
         '<div><label class="lbl">Senha</label><input id="mj_senha" class="inp" type="password" autocomplete="off" /></div>'+
         '<button type="button" class="btn btn-primary" onclick="mjEntrar()"'+(mj.busy?" disabled":"")+'>Entrar e ler modelos</button></div>'+st+'</div>';
   }
   const plano = mj.plano || [];
-  const cor = { criar:"bg-accent/25 text-accent-foreground", atualizar:"bg-secondary text-foreground ring-1 ring-border", desativar:"bg-destructive/15 text-destructive", igual:"bg-muted text-muted-foreground" };
-  const rot = { criar:"novo", atualizar:"atualizar", desativar:"desativar (modelo apagado)", igual:"em dia" };
+  const cor = { ajustar:"bg-secondary text-foreground ring-1 ring-border", criar:"bg-accent/25 text-accent-foreground", atualizar:"bg-secondary text-foreground ring-1 ring-border", desativar:"bg-destructive/15 text-destructive", igual:"bg-muted text-muted-foreground" };
+  const rot = { ajustar:"incluir nº do contrato e centro de custo", criar:"novo", atualizar:"atualizar", desativar:"desativar (modelo apagado)", igual:"em dia" };
   const pend = plano.filter((p) => p.acao !== "igual").length, criar = plano.some((p) => p.acao === "criar");
   const depOpts = '<option value="">Selecione</option>'+state.departments.map((d) => '<option value="'+d.id+'"'+(d.id===mj.departmentId?" selected":"")+'>'+esc(d.name)+'</option>').join("");
   const ownerOpts = '<option value="">Selecione</option>'+state.profiles.map((p) => '<option value="'+p.id+'"'+(p.id===mj.ownerId?" selected":"")+'>'+esc(p.full_name || p.email)+'</option>').join("");
