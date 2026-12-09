@@ -1653,6 +1653,8 @@ function onTypeChange(value){
     n.assignee = "";
   }
   n.formData = {};
+  // tipos de minuta: o e-mail do solicitante já vem preenchido com o e-mail de quem está abrindo (pode trocar)
+  if(t && mjEhTipoMinuta(t.name) && state.user && state.user.email) n.formData.mj_email_solicitante = state.user.email;
   n.files = {};
   render();
 }
@@ -1674,6 +1676,8 @@ async function criarSolicitacao(e){
   if(cnpjRuim) return err('O campo "'+cnpjRuim.label+'" tem um CNPJ inválido.'), false;
   const moedaRuim = fields.find((f) => f.type === "moeda" && (n.formData[f.id]||"").trim() && isNaN(moedaNumero(n.formData[f.id])));
   if(moedaRuim) return err('O campo "'+moedaRuim.label+'" precisa ser um valor em reais.'), false;
+  if(fields.some((f) => f.id === "mj_email_solicitante") && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test((n.formData.mj_email_solicitante||"").trim()))
+    return err('O campo "E-mail do solicitante" precisa ser um e-mail válido.'), false;
   const missingAnexo = fields.find((f) => f.type === "anexo" && f.required && !n.files[f.id]);
   if(missingAnexo) return err('Envie o anexo obrigatório: "'+missingAnexo.label+'".'), false;
   const anexoFields = fields.filter((f) => f.type === "anexo");
@@ -2411,6 +2415,7 @@ const MJ_PREFIXO = "Minuta - ";
 const MJ_CAMPOS_TOPO = [
   { id:"mj_numero_contrato", label:"Número do contrato", type:"text", required:true, options:[], destaque:true, naoEmail:false },
   { id:"mj_centro_custo", label:"Centro de custo (sigla, ex.: OBR09)", type:"text", required:true, options:[], destaque:true, naoEmail:false },
+  { id:"mj_email_solicitante", label:"E-mail do solicitante", type:"text", required:true, options:[], destaque:false, naoEmail:false },
 ];
 function mjEhTipoMinuta(nome){ return /minuta/i.test(nome || ""); }
 function mjGarantirTopo(nome, campos){
@@ -2546,7 +2551,7 @@ async function mjAjustarTopo(){
   mj.busy = true; render();
   try{
     for(const t of alvo){ const r = await sb.from("request_types").update({ fields: mjGarantirTopo(t.name, t.fields) }).eq("id", t.id); if(r && r.error) throw r.error; }
-    await refreshTypes(); if(mj.modelos) mjPlanejar(); ok(alvo.length + " tipo(s) de minuta agora começam por Número do contrato e Centro de custo.");
+    await refreshTypes(); if(mj.modelos) mjPlanejar(); ok(alvo.length + " tipo(s) de minuta agora começam por Número do contrato, Centro de custo e E-mail do solicitante.");
   }catch(e){ console.error(e); err("Não foi possível ajustar: " + (e.message || e)); }
   mj.busy = false; render();
 }
@@ -2566,7 +2571,7 @@ function viewMinutasSync(){
     (mj.user ? '<button type="button" class="btn btn-ghost btn-sm" onclick="mjSair()">Sair ('+esc(mj.user.email)+')</button>' : "")+'</div>'+
     '<p class="mt-1 text-xs text-muted-foreground">Cria um tipo de solicitação para cada modelo de documento, com os mesmos campos {{chave}} do modelo, a empresa contratante, o CNPJ do fornecedor e o orçamento aprovado. O site de Minutas e o robô Minutador leem esses tickets campo a campo, sem adivinhar.</p>';
   const semTopo = state.types.filter((t) => t.is_active && !mjTopoOk(t.name, t.fields));
-  const avisoTopo = semTopo.length ? '<div class="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-lg bg-surface p-3"><p class="text-xs">'+semTopo.length+' tipo(s) de minuta ainda não começam por <b>Número do contrato</b> e <b>Centro de custo</b>: '+semTopo.map((t) => esc(t.name)).join(", ")+'.</p><button type="button" class="btn btn-primary btn-sm" onclick="mjAjustarTopo()"'+(mj.busy?" disabled":"")+'>Ajustar agora</button></div>' : "";
+  const avisoTopo = semTopo.length ? '<div class="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-lg bg-surface p-3"><p class="text-xs">'+semTopo.length+' tipo(s) de minuta ainda não começam por <b>Número do contrato</b>, <b>Centro de custo</b> e <b>E-mail do solicitante</b>: '+semTopo.map((t) => esc(t.name)).join(", ")+'.</p><button type="button" class="btn btn-primary btn-sm" onclick="mjAjustarTopo()"'+(mj.busy?" disabled":"")+'>Ajustar agora</button></div>' : "";
   if(!mj.user){
     return '<div class="mt-6 rounded-xl border border-border bg-card p-6 shadow-card">'+cab+avisoTopo+
       '<div class="mt-4 grid gap-3 sm:grid-cols-[1fr_1fr_auto] sm:items-end">'+
@@ -2576,7 +2581,7 @@ function viewMinutasSync(){
   }
   const plano = mj.plano || [];
   const cor = { ajustar:"bg-secondary text-foreground ring-1 ring-border", criar:"bg-accent/25 text-accent-foreground", atualizar:"bg-secondary text-foreground ring-1 ring-border", desativar:"bg-destructive/15 text-destructive", igual:"bg-muted text-muted-foreground" };
-  const rot = { ajustar:"incluir nº do contrato e centro de custo", criar:"novo", atualizar:"atualizar", desativar:"desativar (modelo apagado)", igual:"em dia" };
+  const rot = { ajustar:"incluir nº do contrato, centro de custo e e-mail do solicitante", criar:"novo", atualizar:"atualizar", desativar:"desativar (modelo apagado)", igual:"em dia" };
   const pend = plano.filter((p) => p.acao !== "igual").length, criar = plano.some((p) => p.acao === "criar");
   const depOpts = '<option value="">Selecione</option>'+state.departments.map((d) => '<option value="'+d.id+'"'+(d.id===mj.departmentId?" selected":"")+'>'+esc(d.name)+'</option>').join("");
   const ownerOpts = '<option value="">Selecione</option>'+state.profiles.map((p) => '<option value="'+p.id+'"'+(p.id===mj.ownerId?" selected":"")+'>'+esc(p.full_name || p.email)+'</option>').join("");
