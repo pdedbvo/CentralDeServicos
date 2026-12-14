@@ -28,7 +28,7 @@
           "status-aberta": "var(--status-aberta)", "status-andamento": "var(--status-andamento)",
           "status-fiscal": "var(--status-fiscal)",
           "status-aguardando": "var(--status-aguardando)", "status-concluida": "var(--status-concluida)",
-          "status-cancelada": "var(--status-cancelada)",
+          "status-cancelada": "var(--status-cancelada)", "status-recusada": "var(--status-recusada)",
         },
         fontFamily: {
           display: ['"N27"', "Poppins", "Montserrat", '"Century Gothic"', "sans-serif"],
@@ -74,6 +74,7 @@
     --status-aguardando: #7D7D7D;
     --status-concluida: #646464;
     --status-cancelada: #B0B0B0;
+    --status-recusada: #3A3A3A;
     --shadow-card: 0 1px 2px rgba(17,17,17,0.06), 0 8px 24px rgba(17,17,17,0.06);
     --switch-knob: #FFFFFF;
     --ok-bg: rgba(99,153,34,.15);
@@ -106,6 +107,7 @@
     --status-aguardando: #9C9C9C;
     --status-concluida: #C8C8C8;
     --status-cancelada: #5A5A5A;
+    --status-recusada: #D9D9D9;
     /* Sombra preta some no escuro: usa um brilho sutil no lugar. */
     --shadow-card: 0 0 0 1px rgba(255,255,255,0.04), 0 8px 24px rgba(0,0,0,0.45);
     --switch-knob: #111111;
@@ -335,9 +337,12 @@ const sb = {
 };
 
 /* ============================ Helpers de domínio ============================ */
-const STATUS_ORDER = ["aberta","em_andamento","cadastro_fiscal","aguardando","concluida","cancelada"];
-const STATUS_LABEL = { aberta:"Aberta", em_andamento:"Em andamento", cadastro_fiscal:"Cadastro fiscal", aguardando:"Aguardando informações", concluida:"Concluída", cancelada:"Cancelada" };
-const STATUS_DOT = { aberta:"bg-status-aberta", em_andamento:"bg-status-andamento", cadastro_fiscal:"bg-status-fiscal", aguardando:"bg-status-aguardando", concluida:"bg-status-concluida", cancelada:"bg-status-cancelada" };
+const STATUS_ORDER = ["aberta","em_andamento","cadastro_fiscal","aguardando","concluida","recusada","cancelada"];
+// Status finais: a solicitação sai do fluxo ativo e vai para o histórico.
+const FINAL_STATUSES = ["concluida","recusada","cancelada"];
+function isFinal(s){ return FINAL_STATUSES.includes(s); }
+const STATUS_LABEL = { aberta:"Aberta", em_andamento:"Em andamento", cadastro_fiscal:"Cadastro fiscal", aguardando:"Aguardando informações", concluida:"Concluída", recusada:"Recusada", cancelada:"Cancelada" };
+const STATUS_DOT = { aberta:"bg-status-aberta", em_andamento:"bg-status-andamento", cadastro_fiscal:"bg-status-fiscal", aguardando:"bg-status-aguardando", concluida:"bg-status-concluida", recusada:"bg-status-recusada", cancelada:"bg-status-cancelada" };
 const PRIORITY_LABEL = { baixa:"Baixa", media:"Média", alta:"Alta", urgente:"Urgente" };
 // Solicitações antigas (importadas) podem não ter prioridade: assume "média".
 const prioridadeDe = (r) => (r && r.priority && PRIORITY_LABEL[r.priority]) ? r.priority : "media";
@@ -510,7 +515,7 @@ function daysUntil(due){
 function deadlineLabel(due, status){
   const diff = daysUntil(due);
   if(diff === null) return "Sem prazo";
-  if(status === "concluida" || status === "cancelada") return formatDate(due);
+  if(isFinal(status)) return formatDate(due);
   if(diff < 0) return "Atrasada " + Math.abs(diff) + " d";
   if(diff === 0) return "Vence hoje";
   return diff + " d restantes";
@@ -764,7 +769,7 @@ async function loadCore(){
 // por data, poucos documentos). Reconstrói do zero uma vez por semana.
 // Demais: guarda o histórico da própria pessoa e renova a cada 12 horas.
 const ARCHIVE_RECENT_DAYS = 120; // usado nos filtros de período
-const ARQUIVO_VERSAO_ = "v4";
+const ARQUIVO_VERSAO_ = "v5";
 const ARQUIVO_RECONSTRUIR_MASTER_MS = 7 * 24 * 3600 * 1000;
 const ARQUIVO_VALIDADE_PESSOAL_MS = 12 * 3600 * 1000;
 const ARQUIVO_MARGEM_MS = 24 * 3600 * 1000; // folga para relógios diferentes entre computadores
@@ -810,7 +815,7 @@ function chaveArquivo_(){
   const eq = state.isMaster ? "" : [...(state.liderados || [])].sort().join(",");
   return "arquivo_" + ARQUIVO_VERSAO_ + "_" + (state.user ? state.user.id : "anon") + (state.isMaster ? "_m" : "_p") + (eq ? "_e" + eq.length + "_" + eq.slice(-40) : "");
 }
-function ehArquivada_(r){ return r && (r.status === "concluida" || r.status === "cancelada"); }
+function ehArquivada_(r){ return r && (isFinal(r.status)); }
 let __arquivoMemoria = null; // { chave, itens:{id:doc}, builtAt, syncedAt }
 async function lerArquivo_(){
   const chave = chaveArquivo_();
@@ -840,13 +845,10 @@ async function montarArquivo_(){
       }
       return Object.values(arq.itens);
     }
-    const [concluidas, canceladas] = await Promise.all([
-      sb.from("requests").select("*").eq("status","concluida"),
-      sb.from("requests").select("*").eq("status","cancelada"),
-    ]);
-    if(concluidas.error || canceladas.error) return arq ? Object.values(arq.itens) : []; // não grava cache vazio
+    const finais = await Promise.all(FINAL_STATUSES.map((st) => sb.from("requests").select("*").eq("status", st)));
+    if(finais.some((c) => c.error)) return arq ? Object.values(arq.itens) : []; // não grava cache vazio
     const itens = {};
-    [...(concluidas.data||[]), ...(canceladas.data||[])].forEach((r) => { itens[r.id] = r; });
+    finais.forEach((c) => (c.data || []).forEach((r) => { itens[r.id] = r; }));
     gravarArquivo_({ chave, itens, builtAt: agora, syncedAt: agora });
     return Object.values(itens);
   }
@@ -866,12 +868,10 @@ async function montarArquivo_(){
     gravarArquivo_(arq);
     return Object.values(arq.itens);
   }
-  const consultas = await Promise.all([...idsEquipe()].flatMap((uid) => [
-    sb.from("requests").select("*").eq("assignee_id", uid).eq("status","concluida"),
-    sb.from("requests").select("*").eq("assignee_id", uid).eq("status","cancelada"),
-    sb.from("requests").select("*").eq("requester_id", uid).eq("status","concluida"),
-    sb.from("requests").select("*").eq("requester_id", uid).eq("status","cancelada"),
-  ]));
+  const consultas = await Promise.all([...idsEquipe()].flatMap((uid) => FINAL_STATUSES.flatMap((st) => [
+    sb.from("requests").select("*").eq("assignee_id", uid).eq("status", st),
+    sb.from("requests").select("*").eq("requester_id", uid).eq("status", st),
+  ])));
   if(consultas.some((c) => c.error)) return arq ? Object.values(arq.itens) : [];
   const itens = {};
   consultas.forEach((c) => (c.data || []).forEach((r) => { itens[r.id] = r; }));
@@ -1305,7 +1305,7 @@ function filteredRequests(){
 }
 function viewPainel(){
   const list = filteredRequests();
-  const overdue = list.filter((r) => r.status !== "concluida" && r.status !== "cancelada" && (daysUntil(r.due_date) ?? 1) < 0).length;
+  const overdue = list.filter((r) => !isFinal(r.status) && (daysUntil(r.due_date) ?? 1) < 0).length;
   const depOpts = '<option value="todos">Todos os departamentos</option>'+
     state.departments.map((d) => '<option value="'+d.id+'"'+(state.filters.painelDep===d.id?" selected":"")+'>'+esc(d.name)+'</option>').join("");
   const periodOpts = '<option value="todos">Todo o período</option>'+
@@ -1360,11 +1360,11 @@ function viewPainel(){
     filterBar+
     (["todos","365"].includes(state.filters.painelPeriod) ? '<p class="mt-3 rounded-lg border border-border bg-surface px-3 py-2 text-xs text-muted-foreground">'+
       'Use "Todo o período" e "Últimos 12 meses" com moderação: eles carregam o histórico completo, o que pesa mais no banco de dados.</p>' : "")+
-    '<div class="mt-6 grid gap-4 lg:grid-cols-6">'+columns+'</div></div>';
+    '<div class="mt-6 grid gap-4 lg:grid-cols-7">'+columns+'</div></div>';
 }
 function requestCard(r){
   const diff = daysUntil(r.due_date);
-  const late = r.status !== "concluida" && r.status !== "cancelada" && diff !== null && diff < 0;
+  const late = !isFinal(r.status) && diff !== null && diff < 0;
   const assignee = r.assignee_id ? " · " + esc(nameById(r.assignee_id)) : "";
   const statusOpts = statusOptionsFor(r);
   const type = state.types.find((t) => t.id === r.request_type_id);
@@ -1395,7 +1395,7 @@ async function cancelarMinhaSolicitacao(id){
   const r = state.detalhe.request || state.requests.find((x) => x.id === id);
   if(!r) return;
   if(r.requester_id !== state.user.id) return err("Você só pode cancelar solicitações que você abriu.");
-  if(r.status === "concluida" || r.status === "cancelada") return err("Esta solicitação já foi finalizada.");
+  if(isFinal(r.status)) return err("Esta solicitação já foi finalizada.");
   if(!confirm("Cancelar a solicitação #"+pad4(r.code)+"?\n\nO responsável será avisado por e-mail. Essa ação não pode ser desfeita por você.")) return;
   const patch = { status:"cancelada", completed_at: new Date().toISOString() };
   const { error } = await sb.from("requests").update(patch).eq("id", id);
@@ -1419,7 +1419,7 @@ async function excluirSolicitacao(id){
 async function moveStatus(id, status){
   const r = state.requests.find((x) => x.id === id);
   if(status === "cadastro_fiscal" && r && !typeAllowsFiscal(r)){ err('Este tipo de solicitação não usa a etapa "Cadastro fiscal".'); return; }
-  const patch = { status, completed_at: (status === "concluida" || status === "cancelada") ? new Date().toISOString() : null };
+  const patch = { status, completed_at: isFinal(status) ? new Date().toISOString() : null };
   if(status === "cadastro_fiscal" && r){
     const type = state.types.find((t) => t.id === r.request_type_id);
     if(type && type.fiscal_assignee_id) patch.assignee_id = type.fiscal_assignee_id;
@@ -1430,7 +1430,7 @@ async function moveStatus(id, status){
   if(r) Object.assign(r, patch);
   invalidateArchiveCacheEntry_(r);
   ok("Status atualizado."); render();
-  if(statusMudou && ["concluida","cancelada","cadastro_fiscal","aguardando"].includes(status)) notificarStatus(r, status);
+  if(statusMudou && ["concluida","recusada","cancelada","cadastro_fiscal","aguardando"].includes(status)) notificarStatus(r, status);
 }
 
 /* ============================ Acompanhamento (minhas solicitações) ============================ */
@@ -1481,8 +1481,8 @@ function viewAcompanhamento(){
   const vendoOutro = !!alvo;
   let mine = state.requests.filter(doAlvo);
   const total = mine.length;
-  const open = mine.filter((r) => r.status !== "concluida" && r.status !== "cancelada").length;
-  const late = mine.filter((r) => r.status !== "concluida" && r.status !== "cancelada" && (daysUntil(r.due_date) ?? 1) < 0).length;
+  const open = mine.filter((r) => !isFinal(r.status)).length;
+  const late = mine.filter((r) => !isFinal(r.status) && (daysUntil(r.due_date) ?? 1) < 0).length;
   if(status !== "todos") mine = mine.filter((r) => r.status === status);
   const tipoSel = state.filters.acompType;
   if(tipoSel !== "todos") mine = mine.filter((r) => (r.request_type_id || "") === (tipoSel === "sem" ? "" : tipoSel));
@@ -1512,7 +1512,7 @@ function viewAcompanhamento(){
   const hiddenMine = mine.length - visibleMine.length;
   const rows = mine.length ? visibleMine.map((r) => {
     const diff = daysUntil(r.due_date);
-    const late = r.status !== "concluida" && r.status !== "cancelada" && diff !== null && diff < 0;
+    const late = !isFinal(r.status) && diff !== null && diff < 0;
     const tipo = state.types.find((t) => t.id === r.request_type_id);
     const resumo = resumoTicket(r, tipo);
     return '<a href="#/solicitacao/'+r.id+'" class="flex flex-wrap items-center gap-3 rounded-lg border border-border bg-card p-3.5 shadow-card hover:border-ring">'+
@@ -1834,11 +1834,11 @@ function viewAgenda(){
     ? (agendaOtherCache.userId === a.viewUserId ? agendaOtherCache.tasks : (loadAgendaFor(a.viewUserId), []))
     : state.tasks;
 
-  const myRequests = state.requests.filter((r) => r.assignee_id === targetUserId && (a.showDone || (r.status !== "concluida" && r.status !== "cancelada")));
+  const myRequests = state.requests.filter((r) => r.assignee_id === targetUserId && (a.showDone || (!isFinal(r.status))));
   const myTasks = targetTasks.filter((t) => a.showDone || !t.is_done);
   let items = [
     ...myRequests.map((r) => {
-      const fechada = r.status === "concluida" || r.status === "cancelada";
+      const fechada = isFinal(r.status);
       // Concluída/cancelada sem prazo: posiciona pela data de conclusão, para
       // aparecer em "Mostrar concluídas" em vez de ir para "Sem data".
       const original = r.due_date || (fechada && r.completed_at ? String(r.completed_at).slice(0,10) : NO_DATE);
@@ -1861,7 +1861,7 @@ function viewAgenda(){
   const map = new Map();
   upcomingItems.forEach((it) => { const l = map.get(it.date) || []; l.push(it); map.set(it.date, l); });
   const groups = [...map.entries()].sort((x,y) => x[0].localeCompare(y[0]));
-  const pending = myRequests.filter((r) => r.status !== "concluida" && r.status !== "cancelada").length + myTasks.filter((t) => !t.is_done).length;
+  const pending = myRequests.filter((r) => !isFinal(r.status)).length + myTasks.filter((t) => !t.is_done).length;
   const prioOpts = Object.entries(PRIORITY_LABEL).map(([v,l]) => '<option value="'+v+'"'+(v===agendaForm.priority?" selected":"")+'>'+l+'</option>').join("");
   const rangeOpts = AGENDA_RANGES.map((rg) => '<option value="'+rg.value+'"'+(rg.value===range?" selected":"")+'>'+rg.label+'</option>').join("");
   const repeatOpts = REPEAT_OPTIONS.map((rp) => '<option value="'+rp.value+'"'+(rp.value===agendaForm.repeat?" selected":"")+'>'+rp.label+'</option>').join("");
@@ -2139,10 +2139,10 @@ function viewDetalhe(id){
   const podeEditar = state.isMaster || (podeExecutar() && souResponsavel) || daEquipe;
   // O solicitante pode cancelar a própria solicitação enquanto ela não estiver
   // concluída ou já cancelada (mesmo sem poder mexer no resto do andamento).
-  const podeCancelar = !podeEditar && souSolicitante && r.status !== "concluida" && r.status !== "cancelada";
+  const podeCancelar = !podeEditar && souSolicitante && !isFinal(r.status);
   // Anexar pela tela do card: responsável, master ou quem abriu, desde que a
   // solicitação ainda esteja em andamento.
-  const podeAnexar = (podeEditar || souSolicitante) && r.status !== "concluida" && r.status !== "cancelada";
+  const podeAnexar = (podeEditar || souSolicitante) && !isFinal(r.status);
   const type = state.types.find((t) => t.id === r.request_type_id);
   const fields = parseFields(type && type.fields);
   const answers = r.form_data || {};
@@ -2203,7 +2203,7 @@ function viewDetalhe(id){
       field("Tipo", type ? (type.name + (type.tag ? " · "+type.tag : "")) : "Livre")+
       field("Aberta em", formatDate(r.created_at))+
       '<div class="space-y-2 border-t border-border pt-4"><label class="lbl">Status</label>'+
-        '<select class="inp"'+(podeEditar?"":" disabled")+' onchange="atualizarSolicitacao(\''+r.id+'\',{status:this.value,completed_at:(this.value===\'concluida\'||this.value===\'cancelada\')?new Date().toISOString():null})">'+statusOpts+'</select></div>'+
+        '<select class="inp"'+(podeEditar?"":" disabled")+' onchange="atualizarSolicitacao(\''+r.id+'\',{status:this.value,completed_at:isFinal(this.value)?new Date().toISOString():null})">'+statusOpts+'</select></div>'+
       '<div><label class="lbl">Prioridade</label><select class="inp"'+(podeEditar?"":" disabled")+' onchange="atualizarSolicitacao(\''+r.id+'\',{priority:this.value})">'+prioOpts+'</select></div>'+
       '<div><label class="lbl">Responsável</label><select class="inp"'+(podeEditar?"":" disabled")+' onchange="atualizarSolicitacao(\''+r.id+'\',{assignee_id:this.value||null})">'+userOpts+'</select></div>'+
       '<div><label class="lbl">Prazo de finalização</label>'+
@@ -2232,7 +2232,7 @@ async function atualizarSolicitacao(id, patch){
   invalidateArchiveCacheEntry_(antes);
   ok("Solicitação atualizada.");
   await loadDetalhe(id);
-  if(patch.status && antes && antes.status !== patch.status && ["concluida","cancelada","cadastro_fiscal","aguardando"].includes(patch.status)){
+  if(patch.status && antes && antes.status !== patch.status && ["concluida","recusada","cancelada","cadastro_fiscal","aguardando"].includes(patch.status)){
     notificarStatus(antes, patch.status);
   }
   if("assignee_id" in patch && patch.assignee_id && antes && antes.assignee_id !== patch.assignee_id){
@@ -3111,7 +3111,7 @@ function relatorioRows(){
 }
 function viewRelatorios(){
   const rows = relatorioRows();
-  const open = rows.filter((r) => r.status !== "concluida" && r.status !== "cancelada");
+  const open = rows.filter((r) => !isFinal(r.status));
   const done = rows.filter((r) => r.status === "concluida");
   const overdue = open.filter((r) => (daysUntil(r.due_date) ?? 1) < 0);
   const onTime = done.filter((r) => !r.due_date || !r.completed_at || daysBetween(r.completed_at, r.due_date+"T23:59:59") >= 0);
@@ -3124,8 +3124,8 @@ function viewRelatorios(){
   const byDepartment = state.departments.map((d) => {
     const l = rows.filter((r) => r.target_department_id === d.id);
     return { name:d.name, total:l.length,
-      open: l.filter((r) => r.status !== "concluida" && r.status !== "cancelada").length,
-      overdue: l.filter((r) => r.status !== "concluida" && r.status !== "cancelada" && (daysUntil(r.due_date) ?? 1) < 0).length };
+      open: l.filter((r) => !isFinal(r.status)).length,
+      overdue: l.filter((r) => !isFinal(r.status) && (daysUntil(r.due_date) ?? 1) < 0).length };
   }).filter((d) => d.total > 0).sort((a,b) => b.total - a.total);
 
   const map = new Map();
@@ -3134,9 +3134,9 @@ function viewRelatorios(){
     const key = r.assignee_id || "sem";
     const e = map.get(key) || { total:0, open:0, done:0, atrasadas:0, concluidasComAtraso:0, somaDesvio:0, comDesvio:0 };
     e.total++;
-    if(r.status === "concluida") e.done++; else if(r.status !== "cancelada") e.open++;
+    if(r.status === "concluida") e.done++; else if(!isFinal(r.status)) e.open++;
     // Em atraso agora (ainda aberta e passou do prazo)
-    if(r.status !== "concluida" && r.status !== "cancelada" && r.due_date && String(r.due_date) < hojeISO) e.atrasadas++;
+    if(!isFinal(r.status) && r.due_date && String(r.due_date) < hojeISO) e.atrasadas++;
     const desvio = desvioPrazo(r);
     if(desvio !== null){
       e.somaDesvio += desvio; e.comDesvio++;
@@ -3192,7 +3192,7 @@ function viewRelatorios(){
       'se usado com muita frequência ao longo do dia, pode deixar o app fora do ar até o dia seguinte (limite gratuito do banco de dados).</p>' : "")+
     '<div class="mt-8 grid gap-4 sm:grid-cols-2 lg:grid-cols-5">'+
       kpi("Solicitações", rows.length, "no período")+
-      kpi("Em aberto", open.length, "fora de concluída/cancelada")+
+      kpi("Em aberto", open.length, "fora de concluída/recusada/cancelada")+
       kpi("Em atraso", overdue.length, "prazo vencido", "destructive")+
       kpi("Tempo médio", done.length ? avgDays.toFixed(1)+" d" : "—", "da abertura à conclusão")+
       kpi("Dentro do prazo", done.length ? Math.round(onTime.length/done.length*100)+"%" : "—", "das concluídas")+
@@ -3233,7 +3233,7 @@ function exportCsv(){
     const desvio = desvioPrazo(r);
     let situacao = "";
     if(desvio !== null) situacao = desvio > 0 ? "Atrasada" : "No prazo";
-    else if(r.status !== "concluida" && r.status !== "cancelada" && r.due_date){
+    else if(!isFinal(r.status) && r.due_date){
       situacao = String(r.due_date) < hojeISO ? "Em atraso (em aberto)" : "Dentro do prazo (em aberto)";
     }
     return [
